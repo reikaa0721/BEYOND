@@ -8,19 +8,27 @@ permissions:
 jobs:
   release:
     if: github.event.repository.private == false
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Probe and generate
         run: bash Scripts/setup.sh
       - name: Build and test
         run: bash Scripts/test.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: Evidence-${{ github.sha }}
           path: evidence
           retention-days: 7
+      - name: Package and audit arm64
+        run: bash Scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BEYOND-iPhone-${{ github.run_number }}
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 30

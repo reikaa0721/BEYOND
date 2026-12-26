@@ -1,0 +1,101 @@
+import XCTest
+import simd
+@testable import BEYOND
+
+final class SpatialTests: XCTestCase {
+    private let identity = matrix_identity_float4x4
+    // Right-handed, Metal depth in [0, 1], asymmetric principal point.
+    private let projection = simd_float4x4(columns: (
+        SIMD4(2, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0.1, -0.2, -1.01, -1), SIMD4(0, 0, -0.101, 0)
+    ))
+
+    func testScreenIsInvariantAcrossEyePositions() {
+        for x: Float in [-2, 0, 2] {
+            for y: Float in [-1, 0, 1] {
+                let eye = SIMD3(x, y, 8)
+                let m = Spatial.window(eye: eye, aspect: 2.16)
+                for u: Float in [-1, 0, 1] {
+                    let ray = (m * SIMD4<Float>(u, -0.5, 1, 0)).spatialXYZ
+                    XCTAssertLessThan(simd_distance(eye + ray, SIMD3(u, -1.08, 0)), 1e-5)
+                    let far = eye + 2 * ray
+                    XCTAssertEqual(far.x, 2 * u - x, accuracy: 1e-5)
+                    XCTAssertEqual(far.y, -2.16 - y, accuracy: 1e-5)
+                }
+            }
+        }
+    }
+
+    func testLensOffsetAndPhysicalScale() throws {
+        let m = Spatial.halfWidth(64)
+        let p = try XCTUnwrap(Spatial.observer(SIMD3(-0.032, -0.054, -0.32), scale: m, aspect: 2))
+        XCTAssertEqual(p.x, 1, accuracy: 1e-5)
+        XCTAssertEqual(p.y, 0, accuracy: 1e-5)
+        XCTAssertEqual(p.z, 10, accuracy: 1e-5)
+        XCTAssertEqual(Spatial.halfWidth(.nan), Spatial.halfWidth(65))
+        XCTAssertNil(Spatial.observer(SIMD3(0, 0, 0.3), scale: m, aspect: 2))
+        XCTAssertNil(Spatial.observer(SIMD3(.infinity, 0, -0.3), scale: m, aspect: 2))
+    }
+
+    func testWallPoseAndDepthPreservingUnprojection() throws {
+        let wall = try XCTUnwrap(Spatial.basis(point: SIMD3(0, 0, -2), normal: SIMD3(0, 0, -1), camera: identity))
+        var view = identity
+        view.columns.3.x = -0.52
+        let pose = try XCTUnwrap(Spatial.portal(view: view, projection: projection, anchor: wall))
+        XCTAssertEqual(pose.eye.x, 1, accuracy: 1e-5)
+        XCTAssertEqual(pose.eye.z * Spatial.portalRadius, 2, accuracy: 1e-5)
+        for x: Float in [-1, -0.6, 0, 0.2, 1] {
+            let dir = pose.rays * SIMD4<Float>(x, -0.4, 1, 0)
+            XCTAssertEqual(dir.z, -1, accuracy: 1e-5)
+            let projected = projection * SIMD4(dir.spatialXYZ, 1)
+            XCTAssertEqual(projected.x / projected.w, x, accuracy: 1e-5)
+            XCTAssertEqual(projected.y / projected.w, -0.4, accuracy: 1e-5)
+        }
+    }
+
+    func testFloorBasisAndRotatedRays() throws {
+        let floor = try XCTUnwrap(Spatial.basis(point: SIMD3(0, -1.6, -1), normal: SIMD3(0, 1, 0), camera: identity))
+        XCTAssertEqual(simd_determinant(floor), 1, accuracy: 1e-5)
+        let pose = try XCTUnwrap(Spatial.portal(view: identity, projection: projection, anchor: floor))
+        XCTAssertEqual(pose.eye.z * Spatial.portalRadius, 1.6, accuracy: 1e-5)
+        let down = pose.rays * SIMD4<Float>(-0.1, -0.8, 1, 0)
+        XCTAssertEqual(down.z, -1, accuracy: 1e-5)
+        XCTAssertEqual(down.y, 1, accuracy: 1e-5)
+    }
+
+    func testDegenerateTransforms() {
+        var invalid = identity
+        invalid.columns.2 = invalid.columns.3
+        XCTAssertNil(Spatial.portal(view: identity, projection: invalid, anchor: identity))
+        XCTAssertNil(Spatial.portal(view: invalid, projection: projection, anchor: identity))
+        invalid.columns.2.y = .nan
+        XCTAssertNil(Spatial.inverse(invalid))
+        XCTAssertNil(Spatial.basis(point: .zero, normal: .zero, camera: identity))
+        XCTAssertNil(Spatial.basis(point: .zero, normal: SIMD3(0, 1, 0), camera: identity))
+    }
+
+    func testFilterConvergenceHoldFallbackAndReacquisition() {
+        var filter = EyeFilter()
+        let goal = SIMD3<Float>(1, -1, 10)
+        for i in 1...60 { _ = filter.update(goal, at: Double(i) / 60, fallback: Spatial.center) }
+        XCTAssertLessThan(simd_distance(filter.value, goal), 0.001)
+        let locked = filter.value
+        XCTAssertEqual(filter.update(nil, at: 1.1, fallback: Spatial.center), locked)
+        for i in 67...180 { _ = filter.update(nil, at: Double(i) / 60, fallback: Spatial.center) }
+        XCTAssertLessThan(simd_distance(filter.value, Spatial.center), 0.01)
+        let first = filter.update(goal, at: 3.017, fallback: Spatial.center)
+        XCTAssertGreaterThan(first.x, 0)
+        XCTAssertLessThan(first.x, 0.4)
+        XCTAssertEqual(filter.update(goal, at: .nan, fallback: Spatial.center), first)
+        XCTAssertEqual(filter.update(goal, at: 1, fallback: Spatial.center), first)
+        XCTAssertEqual(filter.update(SIMD3(.nan, 0, 5), at: 3.03, fallback: Spatial.center), first)
+    }
+
+    func testCapabilities() {
+        XCTAssertEqual(CapturePath.choose(mode: .inward, face: false, world: true, depth: true, authorized: true), .motion)
+        XCTAssertEqual(CapturePath.choose(mode: .inward, face: true, world: false, depth: false, authorized: true), .face)
+        XCTAssertEqual(CapturePath.choose(mode: .outward, face: true, world: false, depth: true, authorized: true), .motion)
+        XCTAssertEqual(CapturePath.choose(mode: .outward, face: true, world: true, depth: false, authorized: true), .rear)
+        XCTAssertEqual(CapturePath.choose(mode: .outward, face: true, world: true, depth: true, authorized: true), .rearDepth)
+        XCTAssertEqual(CapturePath.choose(mode: .outward, face: true, world: true, depth: true, authorized: false), .denied)
+    }
+}
