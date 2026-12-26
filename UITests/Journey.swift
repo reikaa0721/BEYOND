@@ -40,15 +40,28 @@ final class Journey: XCTestCase {
         sleep(1)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        app.buttons["settings"].tap()
-        XCTAssertTrue(app.buttons["done"].waitForExistence(timeout: 10))
+        let settings = app.buttons["settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 25))
+        sleep(2)
+        settings.tap()
+        let done = app.buttons["done"]
+        if !done.waitForExistence(timeout: 10) && settings.isHittable {
+            settings.tap()
+        }
+        if !done.waitForExistence(timeout: 20) {
+            capture("Sheet error")
+            XCTFail(app.debugDescription)
+            return
+        }
         capture("Diagnostics")
-        app.buttons["done"].tap()
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 12))
         app.terminate()
         for flag in ["-denied","-fallback"] {
             app.launchArguments = [flag,"-silent"]
             app.launch()
             XCTAssertTrue(worlds.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.staticTexts["status"].waitForExistence(timeout: 12))
             XCTAssertTrue(app.staticTexts["status"].label.contains(flag == "-denied" ? "未授权" : "模拟器"))
             capture(flag)
             app.terminate()

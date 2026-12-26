@@ -38,3 +38,4 @@ echo "Unsigned · requires personal signing · PASS"
 ) | tee delivery/audit.txt
 cd delivery
 shasum -a 256 BEYOND.ipa | tee SHA256SUMS
+python3 ../Scripts/inspect_ipa.py | tee independent.json

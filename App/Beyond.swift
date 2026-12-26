@@ -217,7 +217,15 @@ struct Observatory: View {
     }
 
     private var settings: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack {
+                Text(outside ? "OUTWARD" : "INWARD").font(.subheadline.bold()).tracking(2)
+                Spacer()
+                Button { presenting = false } label: {
+                    Text("完成").font(.headline).padding(.horizontal, 18).frame(minHeight: 44).crystal()
+                }
+                .accessibilityIdentifier("done")
+            }.padding(.horizontal,20).padding(.top,18)
             Form {
                 Section("屏幕可视宽度 · \(Int(width)) mm") {
                     Slider(value: $width, in: 45...90, step: 1).onChange(of: width) { _, value in tracker.widthMM = Float(value) }
@@ -235,9 +243,6 @@ struct Observatory: View {
                     Text(report).font(.caption2.monospaced()).foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle(outside ? "OUTWARD" : "INWARD")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { presenting = false }.accessibilityIdentifier("done") }
-        }.presentationDetents([.medium,.large])
+        }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
     }
 }

@@ -61,7 +61,13 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
         view.isPaused = true
         view.colorPixelFormat = .bgra8Unorm
         view.autoResizeDrawable = false
+        #if targetEnvironment(simulator)
+        // Keep the software GPU from starving the automation process. Same fragment pipeline.
+        view.preferredFramesPerSecond = fixed ? 2 : 10
+        width = 560
+        #else
         view.preferredFramesPerSecond = 60
+        #endif
         view.isOpaque = true
         guard let device = view.device, let commands = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary() else { fail("Metal 不可用"); return }

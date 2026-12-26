@@ -11,22 +11,32 @@ jobs:
   simulator:
     if: github.event.repository.private == false
     runs-on: macos-26-intel
-    timeout-minutes: 40
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        phone: [1, 2]
     steps:
       - uses: actions/checkout@v6
       - name: Probe and generate
         run: bash Scripts/setup.sh
       - name: Compile simulator and test bundles
         run: bash Scripts/compile.sh
-      - name: Launch, capture and test smaller iPhone
-        run: bash Scripts/test.sh "$(head -1 evidence/targets)"
-      - name: Launch, capture and test larger iPhone
-        run: bash Scripts/test.sh "$(tail -1 evidence/targets)"
+      - name: Install, launch and test
+        run: bash Scripts/test.sh "$(sed -n '${{ matrix.phone }}p' evidence/targets)"
+      - name: Archive simulator results
+        if: always()
+        run: |
+          for f in evidence/*/*.xcresult; do
+            if [ -d "$f" ]; then ditto -ck --keepParent "$f" "$f.zip"; fi
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: Evidence-${{ github.sha }}
-          path: evidence
+          name: Evidence-${{ matrix.phone }}-${{ github.sha }}
+          path: |
+            evidence
+            !evidence/*/*.xcresult/**
           retention-days: 7
   iphone:
     if: github.event.repository.private == false
