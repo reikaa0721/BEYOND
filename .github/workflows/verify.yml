@@ -1,0 +1,62 @@
+name: Verify build 6
+on:
+  push:
+    branches: [verification/build-6]
+permissions:
+  contents: read
+jobs:
+  run:
+    if: github.event.repository.private == false
+    timeout-minutes: 45
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 8e0ea84d442b91b9281b94bf227c28488ede350e
+      - name: Probe
+        run: |
+          git rev-parse HEAD
+          bash Scripts/setup.sh
+      - name: Compile
+        run: |
+          id=$(head -1 evidence/targets)
+          set -o pipefail
+          xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=6 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$id" build-for-testing | tee evidence/build.log
+      - name: Boot
+        run: |
+          id=$(head -1 evidence/targets)
+          xcrun simctl bootstatus "$id" -b | tee evidence/boot.txt
+      - name: Install and capture both devices
+        run: |
+          set -eo pipefail
+          for id in $(cat evidence/targets); do
+            xcrun simctl bootstatus "$id" -b
+            xcrun simctl install "$id" build/Build/Products/Release-iphonesimulator/BEYOND.app
+            for w in 0 1 2; do
+              xcrun simctl launch --terminate-running-process "$id" studio.beyond.window -entered YES -fixture -silent "-world$w"
+              sleep 10
+              xcrun simctl io "$id" screenshot "evidence/$id-$w.png"
+            done
+            xcrun simctl terminate "$id" studio.beyond.window
+            xcrun simctl shutdown "$id"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Captures
+          path: evidence/
+      - name: Test
+        run: |
+          mkdir -p records
+          set -o pipefail
+          for id in $(cat evidence/targets); do
+            xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=6 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$id" -parallel-testing-enabled NO -resultBundlePath "records/$id.xcresult" test-without-building | tee "records/$id.log"
+          done
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Reports
+          path: records
