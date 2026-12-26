@@ -15,6 +15,9 @@ for id in $(cat evidence/targets); do
     xcrun simctl launch --terminate-running-process "$id" studio.beyond.window -entered YES -fixture -silent "-world$w" | tee -a "$out/launch.log"
     sleep 5
     xcrun simctl io "$id" screenshot "$out/world$w.png"
+    sleep 1
+    xcrun simctl io "$id" screenshot "$out/world$w-repeat.png"
+    ps -Ao pid,rss,%cpu,comm | grep BEYOND >> "$out/resources.log" || true
     xcrun simctl spawn "$id" launchctl list | grep studio.beyond.window | tee -a "$out/launch.log"
   done
   xcrun simctl terminate "$id" studio.beyond.window
@@ -23,7 +26,10 @@ for id in $(cat evidence/targets); do
   result=$?
   xcrun xcresulttool get test-results summary --path "$out/tests.xcresult" > "$out/summary.json"
   xcrun simctl spawn "$id" log show --last 10m --predicate 'process == "BEYOND"' > "$out/runtime.log"
+  xcrun swift Scripts/Inspect.swift "$out/world0" "$out/world1" "$out/world2" | tee "$out/contrast.txt"
+  visual=$?
   xcrun simctl shutdown "$id"
   set -e
   if [ "$result" != 0 ]; then exit "$result"; fi
+  if [ "$visual" != 0 ]; then exit "$visual"; fi
 done

@@ -4,6 +4,7 @@ exec > >(tee evidence/environment.txt) 2>&1
 ls /Applications | grep Xcode
 xcodebuild -version
 xcodebuild -showsdks
+if ! xcrun -sdk iphoneos metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
 xcrun simctl list runtimes
 xcrun simctl list devices available
 xcrun simctl list devices available -j > evidence/devices.json

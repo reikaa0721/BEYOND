@@ -39,10 +39,10 @@ struct Observatory: View {
     private let worlds = ["INFINITY","COSMOS","ABYSS"]
     private let symbols = ["square.stack.3d.up","globe.americas","tornado"]
     private let effects = ["PORTAL","RIFT","ABYSS","DISTORTION"]
-    private let tones: [Color] = [.cyan, .orange, .mint]
+    private let tones: [Color] = [.orange, .purple, .cyan]
     private var outside: Bool { engine.state.mode == .outward }
     private var tone: Color { tones[engine.state.world] }
-    private var active: Bool { entered && phase == .active && engine.failure == nil }
+    
 
     var body: some View {
         ZStack {
@@ -58,10 +58,9 @@ struct Observatory: View {
             .ignoresSafeArea()
             .scaleEffect(flash && !reduced ? 1.16 : 1)
             .overlay { if flash { RadialGradient(colors: [.white,tone.opacity(0.58),.clear], center: .center, startRadius: 1, endRadius: 480).ignoresSafeArea().allowsHitTesting(false) } }
-            if let error = engine.failure {
-                RadialGradient(colors: [.indigo.opacity(0.48),.black], center: .center, startRadius: 0, endRadius: 440).ignoresSafeArea()
-                ContentUnavailableView("无法开启空间画布", systemImage: "circle.slash", description: Text(error))
-                    .accessibilityIdentifier("gpuError")
+            if engine.failure != nil {
+                OpticalStudy(world: engine.state.world).ignoresSafeArea()
+                    .accessibilityIdentifier("software")
             }
             if entered {
                 if !hidden || engine.failure != nil { controls.transition(.opacity) }
@@ -88,15 +87,15 @@ struct Observatory: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in engine.trim() }
-        .onChange(of: engine.failure) { _, value in if value != nil { tracker.stop(); engine.sound.stop() } }
+        .onChange(of: engine.failure) { _, value in if value != nil { tracker.stop(); if entered { tracker.start(engine.state.mode, previewOnly: engine.failure != nil) } } }
         .sheet(isPresented: $presenting) { settings }
     }
 
     private func resume() {
         engine.pause(false)
         tracker.widthMM = Float(width)
-        if entered && engine.failure == nil {
-            tracker.start(engine.state.mode)
+        if entered {
+            tracker.start(engine.state.mode, previewOnly: engine.failure != nil)
             updateAudio()
         }
     }
@@ -110,7 +109,7 @@ struct Observatory: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(205))
             engine.state.transfer()
-            if active { resume() }
+            if phase == .active { resume() }
             withAnimation(.easeOut(duration: 0.72)) { flash = false }
         }
     }
@@ -166,6 +165,9 @@ struct Observatory: View {
                 }.crystal()
             }
             Spacer()
+            if engine.failure != nil {
+                Text("Metal 不可用 · 触控速写").font(.caption).padding(7).crystal()
+            }
             if !tracker.status.isEmpty {
                 Text(tracker.status).font(.caption).padding(.horizontal,13).padding(.vertical,8)
                     .background(.black.opacity(0.5), in: Capsule()).accessibilityIdentifier("status")

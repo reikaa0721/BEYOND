@@ -99,3 +99,45 @@ final class SpatialTests: XCTestCase {
         XCTAssertEqual(CapturePath.choose(mode: .outward, face: true, world: true, depth: true, authorized: false), .denied)
     }
 }
+
+#if targetEnvironment(simulator)
+import ARKit
+import CoreMotion
+import UIKit
+
+final class SensorInjectionTests: XCTestCase {
+    @MainActor
+    func testSyntheticEyeLossAndCameraSwitch() {
+        let tracker = Tracker()
+        let size = CGSize(width: 360, height: 720)
+        var reads = 0
+        tracker.sensors.camera = { session in
+            XCTAssertNil(session)
+            reads += 1
+            return nil
+        }
+        tracker.sensors.eye = { _, time in
+            time <= 1 ? SIMD3(-0.032, -0.054, -0.32) : nil
+        }
+        tracker.sensors.attitude = { _ in nil }
+        tracker.widthMM = 64
+        tracker.start(.inward)
+        defer { tracker.stop() }
+        var observation = tracker.sample(size: size, time: 0)
+        for i in 1...60 { observation = tracker.sample(size: size, time: Double(i)/60) }
+        XCTAssertEqual(observation.eye.x, 1, accuracy: 0.001)
+        XCTAssertNil(observation.frame)
+        XCTAssertEqual(reads, 61)
+        let brieflyLost = tracker.sample(size: size, time: 1.05)
+        XCTAssertEqual(brieflyLost.eye, observation.eye)
+        for i in 64...180 { observation = tracker.sample(size: size, time: Double(i)/60) }
+        XCTAssertEqual(observation.eye.x, 0, accuracy: 0.01)
+        tracker.start(.outward)
+        let unavailable = tracker.sample(size: size, time: 4)
+        XCTAssertNil(unavailable.frame)
+        XCTAssertFalse(unavailable.placed)
+        tracker.place(at: .zero, size: size, floorOnly: false)
+        XCTAssertFalse(tracker.placed)
+    }
+}
+#endif

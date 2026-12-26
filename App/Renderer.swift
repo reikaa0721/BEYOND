@@ -159,7 +159,7 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
             }
         }
         if mode != 2 { opened = now }
-        if mode == 2 && frameCount % 4 == 0 {
+        if state.mode == .outward && frameCount % 4 == 0 {
             sound.locate(tracker.sourcePosition)
         }
         var u = Uniforms(rays: s.rays, uv: s.uvTransform, eyeTime: SIMD4(s.eye, fixed ? 5 : Float(clock)),

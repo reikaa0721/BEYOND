@@ -13,12 +13,28 @@ struct SpatialSample {
     let placed: Bool
 }
 
+// Capture providers are injected separately so tests can drive e.g. transient
+// face loss while the inertial estimate continues, without fabricating ARFrames.
+struct SensorSources {
+    var camera: (ARSession?) -> ARFrame? = { $0?.currentFrame }
+    var eye: (ARFrame?, Double) -> SIMD3<Float>? = { frame, _ in
+        guard let frame,
+              let face = frame.anchors.compactMap({ $0 as? ARFaceAnchor }).first,
+              face.isTracked else { return nil }
+        let eyes = (face.leftEyeTransform.columns.3 + face.rightEyeTransform.columns.3) * 0.5
+        let pose = frame.camera.viewMatrix(for: .portrait) * face.transform
+        return (pose * eyes).spatialXYZ
+    }
+    var attitude: (CMMotionManager) -> CMAttitude? = { $0.deviceMotion?.attitude }
+}
+
 @MainActor
 final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelegate {
     @Published private(set) var status = ""
     @Published private(set) var placed = false
     var widthMM: Float = 65
     var pan = SIMD2<Float>.zero
+    var sensors = SensorSources()
     private var session: ARSession?
     private var portal: ARAnchor?
     private var active: Mode?
@@ -40,7 +56,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
     }
 
     var sourcePosition: SIMD3<Float> {
-        guard let frame = session?.currentFrame, let portal else { return SIMD3(0, 0, -1) }
+        guard let frame = sensors.camera(session), let portal else { return SIMD3(0, 0, -1) }
         let anchor = frame.anchors.first { $0.identifier == portal.identifier } ?? portal
         return (frame.camera.viewMatrix(for: .portrait) * anchor.transform.columns.3).spatialXYZ
     }
@@ -57,7 +73,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         if status != message { status = message }
     }
 
-    func start(_ mode: Mode) {
+    func start(_ mode: Mode, previewOnly: Bool = false) {
         stop()
         active = mode
         #if targetEnvironment(simulator)
@@ -73,6 +89,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         }
         return
         #else
+        if previewOnly { report(""); return }
         if motion.isDeviceMotionAvailable {
             motion.deviceMotionUpdateInterval = 1.0 / 60
             motion.startDeviceMotionUpdates()
@@ -172,7 +189,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
     }
 
     private func tilt() -> SIMD3<Float> {
-        guard let attitude = motion.deviceMotion?.attitude else { return Spatial.center }
+        guard let attitude = sensors.attitude(motion) else { return Spatial.center }
         if reference == nil { reference = attitude.copy() as? CMAttitude }
         guard let reference else { return Spatial.center }
         attitude.multiply(byInverseOf: reference)
@@ -192,7 +209,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
 
     func place(at point: CGPoint, size: CGSize, floorOnly: Bool) {
         guard active == .outward, path == .rear || path == .rearDepth,
-              let session, let frame = session.currentFrame, case .normal = frame.camera.trackingState,
+              let session, let frame = sensors.camera(session), case .normal = frame.camera.trackingState,
               size.width > 0, size.height > 0, point.x.isFinite, point.y.isFinite,
               let pose = Spatial.inverse(frame.camera.viewMatrix(for: .portrait)),
               let geometry = cameraGeometry(frame, size: size, anchor: matrix_identity_float4x4)
@@ -242,19 +259,14 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         let aspect = validSize ? Float(size.height / size.width) : 2
         let scale = Spatial.halfWidth(widthMM)
         var observation: SIMD3<Float>?
-        if let frame = session?.currentFrame, validSize {
-            switch path {
-            case .rear, .rearDepth:
-                if let result = outward(frame, size: size) { return result }
-            case .face:
-                if let face = frame.anchors.compactMap({ $0 as? ARFaceAnchor }).first, face.isTracked {
-                    let eyes = (face.leftEyeTransform.columns.3 + face.rightEyeTransform.columns.3) * 0.5
-                    let pose = frame.camera.viewMatrix(for: .portrait) * face.transform
-                    observation = Spatial.observer((pose * eyes).spatialXYZ, scale: scale, aspect: aspect)
-                }
-                report(observation == nil ? "请面向屏幕" : "")
-            default: break
+        let frame = sensors.camera(session)
+        if validSize, let frame, path == .rear || path == .rearDepth,
+           let result = outward(frame, size: size) { return result }
+        if validSize, active == .inward {
+            if let eyes = sensors.eye(frame, time) {
+                observation = Spatial.observer(eyes, scale: scale, aspect: aspect)
             }
+            if path == .face { report(observation == nil ? "请面向屏幕" : "") }
         }
         lastEye = observation
         observation = observation.map { $0 - SIMD3(calibration.x, calibration.y, 0) }

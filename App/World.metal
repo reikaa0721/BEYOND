@@ -160,13 +160,11 @@ float3 infinityHall(float3 o, float3 v, float t, float q) {
         if (orb<9999.0 && -v.z*orb < z) {
             float3 n = normalize(core+v*orb);
             float3 reflected = reflect(v,n);
-            float2 sheen = reflected.xy/max(.1,abs(reflected.z));
-            float shine = abs(sheen.y+.34*sin(sheen.x*2.2+t*.24));
             float3 light = normalize(float3(sin(t*.46),.64,cos(t*.46)));
             float gloss = pow(saturate(dot(reflected,light)),24.0);
             float fr = pow(saturate(1.0+dot(n,v)),1.45);
             material = float3(.007,.013,.024)+mist*.093*saturate(n.y) + fr*fr*4.0*copper;
-            material += mist*(.62*gloss+.094*lineAt(shine,.28));
+            material += mist*.62*gloss;
             depth = -v.z*orb;
             break;
         }
