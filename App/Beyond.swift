@@ -42,7 +42,7 @@ struct Observatory: View {
     private let tones: [Color] = [.orange, .purple, .cyan]
     private var outside: Bool { engine.state.mode == .outward }
     private var tone: Color { tones[engine.state.world] }
-    
+
 
     var body: some View {
         ZStack {

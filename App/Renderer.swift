@@ -1,6 +1,7 @@
 import SwiftUI
 import MetalKit
 import ARKit
+import OSLog
 
 struct ViewState: Equatable {
     var mode = Mode.inward
@@ -36,6 +37,7 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
     private var samples = 0, accumulated = 0.0, width: CGFloat = 800
     private var lastMetrics = "No frames"
     private var frameCount = 0
+    private let log = Logger(subsystem: "studio.beyond.window", category: "renderer")
     private let fixed = ProcessInfo.processInfo.arguments.contains("-fixture")
     weak var surface: MTKView?
     var report: String {
@@ -80,9 +82,20 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
         guard black != nil, cache != nil else { fail("显存不足"); return }
         view.delegate = self
         view.isPaused = false
+        watchForFrame()
+    }
+
+    private func watchForFrame() {
+        let start = frameCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.failure == nil, self.surface?.isPaused == false,
+                  UIApplication.shared.applicationState == .active, self.frameCount == start else { return }
+            self.fail("等待渲染帧超时")
+        }
     }
 
     private func fail(_ text: String) {
+        log.error("Metal unavailable, using Canvas: \(text, privacy: .public)")
         surface?.isPaused = true
         DispatchQueue.main.async { self.failure = text }
     }
@@ -95,6 +108,7 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
         surface?.isPaused = paused || failure != nil
         previous = 0
         if paused { tracker.stop(); sound.stop(); trim() }
+        else { watchForFrame() }
     }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     private func wrap(_ buffer: CVPixelBuffer, _ plane: Int, _ format: MTLPixelFormat) -> CVMetalTexture? {
@@ -124,6 +138,9 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
                     let hot = ProcessInfo.processInfo.thermalState.rawValue >= 2
                     if hot || ms > 20 { width = max(400, width - 96) }
                     else if ms < 17.5 { width = min(1080, width + 48) }
+                }
+                if frameCount < 60 || frameCount % 900 < 45 {
+                    log.info("Surface: \(self.lastMetrics, privacy: .public)")
                 }
                 samples = 0
                 accumulated = 0
@@ -182,7 +199,10 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
             let error = buffer.error?.localizedDescription
             if first || error != nil {
                 DispatchQueue.main.async {
-                    if let error { self?.fail(error) } else { self?.rendered = true }
+                    if let error { self?.fail(error) } else {
+                        self?.log.notice("First Metal frame completed")
+                        self?.rendered = true
+                    }
                 }
             }
         }

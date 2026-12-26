@@ -27,7 +27,7 @@ test ! -e embedded.mobileprovision
 test ! -d _CodeSignature
 plutil -p Info.plist
 file BEYOND default.metallib
-lipo -verify_arch arm64 BEYOND
+test "$(lipo -archs BEYOND)" = arm64
 otool -L BEYOND
 otool -L BEYOND | tail -n +2 | awk '$1 !~ /^\/(System|usr)\// && $1 !~ /^@rpath\/libswift/ {exit 1}'
 if codesign -dv BEYOND 2> signature.log; then cat signature.log; exit 1; fi
