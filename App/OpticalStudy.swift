@@ -163,7 +163,8 @@ private struct Study {
             g.stroke(disk(p,r), with: .color(.black.opacity(0.5)), lineWidth: r*0.11)
             let ink = i.isMultiple(of: 3) ? mint : Color.cyan
             for j in 0..<6 {
-                let start = 60*Double(j) + 24*Double(k) + 3*Double(time)*sin(Double(k)+2)
+                let spin = 3*Double(time)*sin(Double(k)+2)
+                let start = 60*Double(j) + 24*Double(k) + spin.truncatingRemainder(dividingBy: 360)
                 let span = 12 + 36*abs(cos(Double(i+j)))
                 var arc = Path()
                 arc.addArc(center: p, radius: r, startAngle: .degrees(start),

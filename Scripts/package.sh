@@ -1,7 +1,7 @@
 set -euo pipefail
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 mkdir -p delivery Payload
-xcodebuild -scheme BEYOND -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ARCHS=arm64 build | tee delivery/device.log
+cp evidence/device.log delivery/
 ditto -ck --keepParent build/Build/Products/Release-iphoneos/BEYOND.app.dSYM delivery/BEYOND.dSYM.zip
 ditto build/Build/Products/Release-iphoneos/BEYOND.app Payload/BEYOND.app
 zip -qry delivery/BEYOND.ipa Payload

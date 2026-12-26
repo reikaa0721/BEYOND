@@ -11,7 +11,8 @@ xcrun simctl list devices available -j > evidence/devices.json
 python3 - <<'PY'
 import json
 devices=json.load(open('evidence/devices.json'))['devices']
-for runtime in sorted((r for r in devices if '.iOS-' in r),key=lambda r:tuple(map(int,r.split('iOS-')[1].split('-'))),reverse=True):
+for runtime in ["com.apple.CoreSimulator.SimRuntime.iOS-26-2"]:
+    if runtime not in devices: continue
     phones=sorted((d for d in devices[runtime] if d['name'].startswith('iPhone')),key=lambda d:('SE' not in d['name'], 'Max' in d['name'], d['name']))
     if len(phones)>=2:
         with open('evidence/targets','w') as f:

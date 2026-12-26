@@ -90,6 +90,26 @@ final class SpatialTests: XCTestCase {
         XCTAssertEqual(filter.update(SIMD3(.nan, 0, 5), at: 3.03, fallback: Spatial.center), first)
     }
 
+    func testJitterSuppressionAndStepResponseAcrossCadences() {
+        for hz in [30, 60, 120] {
+            var filter = EyeFilter()
+            var peak: Float = 0
+            // Approximately ±0.8 mm on a 64 mm display, alternating every sample.
+            for i in 1...(2 * hz) {
+                let x: Float = i.isMultiple(of: 2) ? 0.025 : -0.025
+                let eye = filter.update(SIMD3(x, 0, 9), at: Double(i) / Double(hz), fallback: Spatial.center)
+                if i > hz { peak = max(peak, abs(eye.x)) }
+            }
+            XCTAssertLessThan(peak, 0.0125, "jitter at \(hz) Hz")
+            // Follow at least 80% of a 48 mm step within 1/15 s of filter time.
+            for i in 1...(hz / 15) {
+                _ = filter.update(SIMD3(1.5, 0, 9), at: 2 + Double(i) / Double(hz), fallback: Spatial.center)
+            }
+            XCTAssertGreaterThan(filter.value.x, 1.2, "step at \(hz) Hz")
+            XCTAssertLessThanOrEqual(filter.value.x, 1.5)
+        }
+    }
+
     func testCapabilities() {
         XCTAssertEqual(CapturePath.choose(mode: .inward, face: false, world: true, depth: true, authorized: true), .motion)
         XCTAssertEqual(CapturePath.choose(mode: .inward, face: true, world: false, depth: false, authorized: true), .face)
