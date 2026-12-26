@@ -5,19 +5,17 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 jobs:
-  release:
+  simulator:
     if: github.event.repository.private == false
     runs-on: macos-26-intel
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
       - name: Probe and generate
         run: bash Scripts/setup.sh
-      - name: Build Release for physical iPhone
-        run: bash Scripts/device.sh
       - name: Compile simulator and test bundles
         run: bash Scripts/compile.sh
       - name: Launch, capture and test smaller iPhone
@@ -30,8 +28,24 @@ jobs:
           name: Evidence-${{ github.sha }}
           path: evidence
           retention-days: 7
+  iphone:
+    if: github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Probe and generate
+        run: bash Scripts/setup.sh
+      - name: Build Release for physical iPhone
+        run: bash Scripts/device.sh
       - name: Package and audit arm64
         run: bash Scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Device-evidence-${{ github.run_number }}
+          path: evidence/
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
           name: BEYOND-iPhone-${{ github.run_number }}

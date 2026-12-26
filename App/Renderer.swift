@@ -12,6 +12,9 @@ struct ViewState: Equatable {
     }
 }
 
+// A read-only ownership token. The completion handler never accesses the images.
+private struct FrameLifetime: @unchecked Sendable { let textures: [CVMetalTexture] }
+
 private struct Uniforms {
     var rays, uv: simd_float4x4
     var eyeTime, settings, effects: SIMD4<Float>
@@ -173,7 +176,7 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
         command.present(drawable)
         frameCount += 1
         let first = frameCount == 1
-        command.addCompletedHandler { [weak self, slots, retained] buffer in
+        command.addCompletedHandler { [weak self, slots, retained = FrameLifetime(textures: retained)] buffer in
             withExtendedLifetime(retained) {}
             slots.signal()
             let error = buffer.error?.localizedDescription

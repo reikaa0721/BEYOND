@@ -126,7 +126,7 @@ final class Soundscape: NSObject {
                 self.synthesis = nil
                 voice.stop()
                 voice.volume = 0
-                voice.scheduleBuffer(buffer, at: nil, options: .loops)
+                voice.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
                 voice.play()
                 self.currentWorld = world
                 self.active = next
