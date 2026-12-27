@@ -1,16 +1,14 @@
-name: Large iPhone UI verification
+name: Verify build 7 cold starts
 on:
   push:
     branches: [verification/build-7]
 permissions:
   contents: read
 jobs:
-  tests:
+  cold-starts:
     if: github.event.repository.private == false
     runs-on: macos-26-intel
-    timeout-minutes: 55
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with:
@@ -21,24 +19,56 @@ jobs:
           git rev-parse HEAD | tee source.txt
           test "$(cat source.txt)" = "40674f160a9c482f97b0c49d87ec0fc02764bd69"
           bash Scripts/setup.sh
-      - name: Build for the iPhone 17 Pro Max
+          cp source.txt evidence/
+      - name: Compile for large iPhone
         run: |
           set -o pipefail
           xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=7 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$(tail -1 evidence/targets)" build-for-testing | tee evidence/build.log
-      - name: Run the complete suite with Xcode-managed launch
+          xcrun swiftc Scripts/Inspect.swift -o inspect
+          sed '/precondition(sd/,$d' Scripts/Inspect.swift > Ready.swift
+          cat >> Ready.swift <<'SWIFT'
+              if sd <= 4 || mean <= 2 || mean >= 250 { exit(2) }
+              return rgb
+          }
+          _ = sample(CommandLine.arguments[1])
+          SWIFT
+          xcrun swiftc Ready.swift -o ready
+      - name: Boot and install
         run: |
-          set -o pipefail
-          xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=7 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$(tail -1 evidence/targets)" -resultBundlePath Results.xcresult -parallel-testing-enabled NO test-without-building | tee evidence/test.log
-      - name: Collect XCTest screenshots
-        if: always()
+          id=$(tail -1 evidence/targets)
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/Build/Products/Release-iphonesimulator/BEYOND.app
+      - name: Capture transition through first frame
         run: |
-          cp source.txt evidence
-          xcrun xcresulttool get test-results summary --path Results.xcresult > evidence/summary.json
-          xcrun xcresulttool export attachments --path Results.xcresult --output-path captures
-          cp captures/*.png captures/manifest.json evidence/
+          set -euo pipefail
+          exec > >(tee evidence/launch.log) 2>&1
+          id=$(tail -1 evidence/targets)
+          for w in 0 1 2; do
+            echo "Launch $w on $id"
+            start=$SECONDS
+            xcrun simctl launch "$id" studio.beyond.window -entered YES -fixture -silent "-world$w"
+            echo "Process launch returned after $((SECONDS-start))s"
+            for i in {1..35}; do
+              sleep 3
+              xcrun simctl io "$id" screenshot "evidence/check-$w-$i.png"
+              echo "Sample $i after $((SECONDS-start))s"
+              if ./ready "evidence/check-$w-$i.png"; then
+                mv "evidence/check-$w-$i.png" "evidence/world$w.png"
+                break
+              fi
+              if [ $((SECONDS-start)) -gt 180 ]; then exit 2; fi
+            done
+            test -s "evidence/world$w.png"
+            sleep 3
+            xcrun simctl io "$id" screenshot "evidence/world$w-repeat.png"
+            xcrun simctl terminate "$id" studio.beyond.window
+          done
+          ./inspect evidence/world0 evidence/world1 evidence/world2 | tee evidence/contrast.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: Build-7-Large-iPhone-Record
+          name: Large-cold-starts-7
           path: evidence/
           retention-days: 14
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
