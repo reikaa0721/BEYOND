@@ -62,6 +62,78 @@ final class SpatialTests: XCTestCase {
         XCTAssertEqual(down.y, 1, accuracy: 1e-5)
     }
 
+    func testPortalScalePreservesMetricDepthAndMapsTouches() throws {
+        let wall = try XCTUnwrap(Spatial.basis(point: SIMD3(0, 0, -2), normal: SIMD3(0, 0, 1), camera: identity))
+        let size = CGSize(width: 400, height: 800)
+        for r in [Spatial.radiusRange.lowerBound, Spatial.portalRadius, Spatial.radiusRange.upperBound] {
+            let g = try XCTUnwrap(Spatial.portal(view: identity, projection: projection, anchor: wall, radius: r))
+            XCTAssertEqual(g.eye.z * r, 2, accuracy: 0.00001)
+            for p in [CGPoint.zero, CGPoint(x: 180, y: 320), CGPoint(x: 400, y: 800)] {
+                let xy = try XCTUnwrap(Spatial.onPlane(at: p, size: size, eye: g.eye, rays: g.rays))
+                let cameraPoint = wall * SIMD4<Float>(xy.x * r, xy.y * r, 0, 1)
+                let restored = try XCTUnwrap(Spatial.project(cameraPoint, view: identity,
+                                                             projection: projection, size: size))
+                XCTAssertEqual(restored.x, p.x, accuracy: 0.0002)
+                XCTAssertEqual(restored.y, p.y, accuracy: 0.0002)
+                let ray = try XCTUnwrap(Spatial.direction(at: p, size: size, rays: g.rays))
+                XCTAssertEqual(-g.eye.z / ray.z * r, 2, accuracy: 0.00001)
+            }
+        }
+        XCTAssertEqual(Spatial.boundedRadius(.nan), Spatial.portalRadius)
+        XCTAssertEqual(Spatial.boundedRadius(-1), Spatial.radiusRange.lowerBound)
+        XCTAssertEqual(Spatial.boundedRadius(2), Spatial.radiusRange.upperBound)
+        XCTAssertNil(Spatial.portal(view: identity, projection: projection, anchor: wall, radius: 0))
+    }
+
+    func testPlaneRejectsBackFaceHorizonAndInvalidScreenInput() {
+        let center = CGPoint(x: 160, y: 320)
+        let size = CGSize(width: 320, height: 640)
+        XCTAssertNil(Spatial.project(SIMD4(0, 0, 2, 1), view: identity, projection: projection, size: size))
+        XCTAssertNil(Spatial.project(SIMD4(0, 0, 0, 1), view: identity, projection: projection, size: size))
+        var horizontal = identity
+        horizontal.columns.2 = SIMD4(1, 0, 0, 0)
+        XCTAssertNil(Spatial.onPlane(at: center, size: size, eye: Spatial.center, rays: horizontal))
+        XCTAssertNil(Spatial.onPlane(at: center, size: size, eye: Spatial.center, rays: identity))
+        let rays = Spatial.window(eye: Spatial.center, aspect: 2)
+        XCTAssertNil(Spatial.onPlane(at: center, size: size, eye: SIMD3(0, 0, -1), rays: rays))
+        XCTAssertNil(Spatial.direction(at: center, size: .zero, rays: rays))
+        XCTAssertNil(Spatial.direction(at: CGPoint(x: -1, y: 200), size: size, rays: rays))
+        XCTAssertNil(Spatial.direction(at: CGPoint(x: CGFloat.nan, y: 100), size: size, rays: rays))
+    }
+
+    func testRiftCornerPreservationAndHitTesting() throws {
+        let points = (0...200).map { SIMD2<Float>(Float($0) / 200, 0) }
+        let corner = try XCTUnwrap(RiftPath.simplify(points + [SIMD2(1, 0), SIMD2(1, 1)]))
+        XCTAssertEqual(corner, [.zero, SIMD2(1, 0), SIMD2(1, 1)])
+        XCTAssertEqual(RiftPath.hitDistance(SIMD2(0.9, 0.7), stroke: corner), 0.1, accuracy: 1e-5)
+        XCTAssertEqual(RiftPath.hitDistance(SIMD2(0.15, 0.5), stroke: []), 0.2, accuracy: 1e-5)
+        XCTAssertTrue(RiftPath.hitDistance(SIMD2(0, 1.1), stroke: []).isInfinite)
+        XCTAssertEqual(RiftPath.distance(SIMD2(0.7, 0.1), from: .zero, to: SIMD2(1, 0)), 0.1, accuracy: 1e-5)
+        XCTAssertEqual(RiftPath.distance(SIMD2(3, 4), from: .zero, to: .zero), 5)
+        XCTAssertEqual(RiftPath.distance(SIMD2(2, 0), from: .zero, to: SIMD2(1, 0)), 1)
+        XCTAssertNil(RiftPath.simplify([.zero, .zero]))
+        XCTAssertNil(RiftPath.simplify([.zero, SIMD2(0, 0.001)]))
+        XCTAssertNil(RiftPath.simplify([.zero, SIMD2(.nan, 0)]))
+        XCTAssertNil(RiftPath.simplify([.zero, SIMD2(0, 100)]))
+    }
+
+    func testRiftCurvesStayWithinShaderCapacity() throws {
+        let curve = (0...500).map { n -> SIMD2<Float> in
+            let t = Float(n) * Float.pi / 250
+            return SIMD2(cos(t), sin(t))
+        }
+        let simplified = try XCTUnwrap(RiftPath.simplify(curve))
+        XCTAssertEqual(simplified.count, 24)
+        XCTAssertEqual(simplified.first, curve.first)
+        XCTAssertEqual(simplified.last, curve.last)
+        for p in curve {
+            let nearest = zip(simplified, simplified.dropFirst()).map { a, b in
+                RiftPath.distance(p, from: a, to: b)
+            }.min()
+            XCTAssertLessThan(try XCTUnwrap(nearest), 0.03)
+        }
+    }
+
     func testDegenerateTransforms() {
         var invalid = identity
         invalid.columns.2 = invalid.columns.3
@@ -156,7 +228,15 @@ final class SensorInjectionTests: XCTestCase {
         let unavailable = tracker.sample(size: size, time: 4)
         XCTAssertNil(unavailable.frame)
         XCTAssertFalse(unavailable.placed)
-        tracker.place(at: .zero, size: size, floorOnly: false)
+        XCTAssertFalse(tracker.place(at: .zero, size: size, floorOnly: false))
+        XCTAssertFalse(tracker.drawRift([.zero, CGPoint(x: 30, y: 20)], size: size))
+        XCTAssertNil(tracker.localPoint(at: .zero, size: size))
+        XCTAssertTrue(tracker.stroke.isEmpty)
+        XCTAssertEqual(tracker.generation, 0)
+        tracker.radius = 2
+        XCTAssertEqual(tracker.radius, Spatial.radiusRange.upperBound)
+        tracker.reset()
+        XCTAssertEqual(tracker.radius, Spatial.portalRadius)
         XCTAssertFalse(tracker.placed)
     }
 }

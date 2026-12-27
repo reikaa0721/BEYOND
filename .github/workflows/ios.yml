@@ -21,22 +21,44 @@ jobs:
       - name: Probe and generate
         run: bash Scripts/setup.sh
       - name: Compile simulator and test bundles
-        run: bash Scripts/compile.sh
-      - name: Install, launch and test
-        run: bash Scripts/test.sh "$(sed -n '${{ matrix.phone }}p' evidence/targets)"
-      - name: Archive simulator results
+        run: bash Scripts/compile.sh "$(sed -n '${{ matrix.phone }}p' evidence/targets)"
+      - name: Run XCTest and XCUITest with Xcode-managed launch
+        run: bash Scripts/test.sh ui "$(sed -n '${{ matrix.phone }}p' evidence/targets)"
+      - name: Export summary and screenshots
         if: always()
-        run: |
-          for f in evidence/*/*.xcresult; do
-            if [ -d "$f" ]; then ditto -ck --keepParent "$f" "$f.zip"; fi
-          done
+        run: bash Scripts/test.sh export "$(sed -n '${{ matrix.phone }}p' evidence/targets)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: Evidence-${{ matrix.phone }}-${{ github.sha }}
-          path: |
-            evidence
-            !evidence/*/*.xcresult/**
+          path: evidence/
+          retention-days: 7
+      - name: Archive complete result bundle for failure diagnosis
+        if: failure() && hashFiles('Results.xcresult/Info.plist') != ''
+        run: ditto -ck --keepParent Results.xcresult Results.xcresult.zip
+      - uses: actions/upload-artifact@v7
+        if: failure() && hashFiles('Results.xcresult.zip') != ''
+        with:
+          name: XCResult-${{ matrix.phone }}-${{ github.sha }}
+          path: Results.xcresult.zip
+          retention-days: 3
+  cold-starts:
+    if: github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Probe and generate
+        run: bash Scripts/setup.sh
+      - name: Compile for the smaller simulator
+        run: bash Scripts/compile.sh
+      - name: Check PRISM, BLOOM and COSMOS across three cold launches
+        run: bash Scripts/test.sh cold
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Cold-starts-${{ github.sha }}
+          path: evidence/
           retention-days: 7
   iphone:
     if: github.event.repository.private == false

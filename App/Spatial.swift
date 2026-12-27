@@ -22,6 +22,12 @@ extension SIMD4 where Scalar == Float {
 enum Spatial {
     static let center = SIMD3<Float>(0, 0, 9)
     static let portalRadius: Float = 0.52
+    static let radiusRange: ClosedRange<Float> = 0.16...1.60
+
+    static func boundedRadius(_ value: Float) -> Float {
+        guard value.isFinite else { return portalRadius }
+        return min(radiusRange.upperBound, max(radiusRange.lowerBound, value))
+    }
 
     static func finite(_ value: SIMD3<Float>) -> Bool {
         value.x.isFinite && value.y.isFinite && value.z.isFinite
@@ -80,9 +86,11 @@ enum Spatial {
 
     // Invert the actual ARKit projection (including sensor crop/principal point).
     // Keep optical depth = 1 per ray parameter, matching ARDepthData.depthMap.
-    static func portal(view: simd_float4x4, projection: simd_float4x4, anchor: simd_float4x4)
+    static func portal(view: simd_float4x4, projection: simd_float4x4, anchor: simd_float4x4,
+                       radius: Float = portalRadius)
         -> (eye: SIMD3<Float>, rays: simd_float4x4)? {
-        guard let pose = inverse(view * anchor), let undo = inverse(projection) else { return nil }
+        guard radiusRange.contains(radius), let pose = inverse(view * anchor),
+              let undo = inverse(projection) else { return nil }
         func ray(_ x: Float, _ y: Float) -> SIMD4<Float>? {
             let point = undo * SIMD4<Float>(x, y, 0.5, 1)
             guard abs(point.z) > 1e-6 else { return nil }
@@ -91,7 +99,95 @@ enum Spatial {
         }
         guard let c = ray(0, 0), let r = ray(1, 0), let u = ray(0, 1) else { return nil }
         let rays = simd_float4x4(columns: (r - c, u - c, c, SIMD4(0, 0, 0, 1)))
-        return (pose.columns.3.spatialXYZ / portalRadius, rays)
+        let eye = pose.columns.3.spatialXYZ / radius
+        return finite(eye) ? (eye, rays) : nil
+    }
+
+    static func project(_ point: SIMD4<Float>, view: simd_float4x4,
+                        projection: simd_float4x4, size: CGSize) -> CGPoint? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        let clip = projection * (view * point)
+        guard clip.w.isFinite, clip.w > 0.0001 else { return nil }
+        let x = CGFloat(clip.x / clip.w + 1) * size.width * 0.5
+        let y = CGFloat(1 - clip.y / clip.w) * size.height * 0.5
+        guard x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    // UIKit's origin is top-left. Reuse the exact unprojection used by Metal,
+    // including the lens offset and ARKit's portrait sensor crop.
+    static func direction(at point: CGPoint, size: CGSize, rays: simd_float4x4) -> SIMD3<Float>? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              (0...size.width).contains(point.x), (0...size.height).contains(point.y) else { return nil }
+        let x = Float(point.x / size.width) * 2 - 1
+        let y = 1 - Float(point.y / size.height) * 2
+        let ray = (rays * SIMD4<Float>(x, y, 1, 0)).spatialXYZ
+        return finite(ray) && simd_length_squared(ray) > 1e-8 ? ray : nil
+    }
+
+    static func onPlane(at point: CGPoint, size: CGSize, eye: SIMD3<Float>, rays: simd_float4x4)
+        -> SIMD2<Float>? {
+        guard finite(eye), eye.z > 0, let d = direction(at: point, size: size, rays: rays),
+              d.z < -1e-5 else { return nil }
+        let p = eye + d * (-eye.z / d.z)
+        return finite(p) ? SIMD2(p.x, p.y) : nil
+    }
+}
+
+enum RiftPath {
+    static let capacity = 24
+
+    // Hit the unperturbed silhouette so that the animated edge cannot switch
+    // gesture routes under a stationary finger. A tap creates a tapered slit.
+    static func hitDistance(_ p: SIMD2<Float>, stroke: [SIMD2<Float>]) -> Float {
+        guard stroke.count >= 2 else {
+            return abs(p.y) < 1 ? abs(p.x) / (1 - p.y * p.y) : .infinity
+        }
+        var nearest = Float.infinity
+        for i in 1..<stroke.count {
+            nearest = min(nearest, distance(p, from: stroke[i - 1], to: stroke[i]))
+        }
+        return nearest
+    }
+
+    static func distance(_ p: SIMD2<Float>, from a: SIMD2<Float>, to b: SIMD2<Float>) -> Float {
+        let axis = b - a
+        let length2 = simd_dot(axis, axis)
+        guard length2 > 1e-10 else { return simd_distance(p, a) }
+        let t = min(1, max(0, simd_dot(p - a, axis) / length2))
+        return simd_distance(p, a + t * axis)
+    }
+
+    // Keep endpoints, then insert the worst-fitting point until every segment
+    // fits or the Metal buffer is full. Dense samples on a straight section
+    // should not replace corners in a sparsely sampled section of the stroke.
+    static func simplify(_ input: [SIMD2<Float>]) -> [SIMD2<Float>]? {
+        var points = [SIMD2<Float>]()
+        for point in input {
+            guard point.x.isFinite, point.y.isFinite, simd_length(point) <= 16 else { return nil }
+            if let last = points.last, simd_distance(point, last) < 0.002 { continue }
+            points.append(point)
+        }
+        guard points.count > 1,
+              points.contains(where: { simd_distance($0, points[0]) >= 0.04 }) else { return nil }
+        var keep = [0, points.count - 1]
+        while keep.count < capacity {
+            var maxDistance: Float = 0.012
+            var next: (index: Int, slot: Int)?
+            for slot in 1..<keep.count {
+                let a = keep[slot - 1], b = keep[slot]
+                for i in (a + 1)..<b {
+                    let error = distance(points[i], from: points[a], to: points[b])
+                    if error > maxDistance {
+                        maxDistance = error
+                        next = (i, slot)
+                    }
+                }
+            }
+            guard let next else { break }
+            keep.insert(next.index, at: next.slot)
+        }
+        return keep.map { points[$0] }
     }
 }
 

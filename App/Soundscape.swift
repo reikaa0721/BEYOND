@@ -9,7 +9,27 @@ final class Soundscape: NSObject {
     private let engine = AVAudioEngine()
     private let room = AVAudioEnvironmentNode()
     private let voices = [AVAudioPlayerNode(), AVAudioPlayerNode()]
+    private let chimes = (0..<3).map { _ in AVAudioPlayerNode() }
+    private var chimeIndex = 0
+    private var accent: Task<Void, Never>?
+    private var lastContact = -Double.infinity
     private var active = 0
+    var volume: Float = 0.8 {
+        didSet {
+            if attached { engine.mainMixerNode.outputVolume = gain }
+        }
+    }
+    private var gain: Float { volume.isFinite ? min(max(0, volume), 1) : 0 }
+    var hapticsEnabled = true {
+        didSet {
+            if !hapticsEnabled, oldValue {
+                haptics?.stop(completionHandler: nil)
+                hapticPlayer = nil
+                haptics = nil
+                touchStatus = "off"
+            }
+        }
+    }
     private var currentWorld: Int?
     private var selected = 0
     private var outside = false
@@ -58,7 +78,7 @@ final class Soundscape: NSObject {
 
     func update(enabled: Bool, world: Int, outward: Bool) {
         self.enabled = enabled
-        selected = min(max(world, 0), 2)
+        selected = (0..<5).contains(world) ? world : 0
         outside = outward
         guard enabled else { silence(); return }
         do {
@@ -77,7 +97,7 @@ final class Soundscape: NSObject {
                     room.reverbParameters.enable = true
                     room.reverbParameters.loadFactoryReverbPreset(.largeHall)
                     room.distanceAttenuationParameters.rolloffFactor = 0.55
-                    for voice in voices {
+                    for voice in voices + chimes {
                         engine.attach(voice)
                         engine.connect(voice, to: room, format: format)
                         voice.renderingAlgorithm = .HRTF
@@ -85,10 +105,11 @@ final class Soundscape: NSObject {
                     }
                     attached = true
                 }
+                engine.mainMixerNode.outputVolume = gain
                 try engine.start()
                 audioStatus = "running"
             }
-            for voice in voices {
+            for voice in voices + chimes {
                 voice.reverbBlend = outside ? 0.2 : 0.38
                 if !outside { voice.position = AVAudio3DPoint(x: 0, y: 0, z: -1) }
             }
@@ -96,6 +117,38 @@ final class Soundscape: NSObject {
         } catch {
             silence()
             audioStatus = "error \((error as NSError).code)"
+        }
+    }
+
+    /// Three overlapping, spatially anchored tails. A rapid stream of garden
+    /// touches is articulated as notes, never one player per display frame.
+    func interact(world: Int, secret: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard secret || now - lastContact >= 0.12 else { return }
+        lastContact = now
+        pulse(transfer: secret)
+        guard enabled, attached, gain > 0, engine.isRunning else { return }
+        let index = chimeIndex
+        chimeIndex = (chimeIndex + 1) % chimes.count
+        accent?.cancel()
+        accent = Task { [weak self] in
+            let data = await Task.detached(priority: .userInitiated) {
+                Self.note(world, secret: secret, step: index)
+            }.value
+            guard !Task.isCancelled, let self, self.engine.isRunning,
+                  self.enabled, !data.isEmpty else { return }
+            let voice = self.chimes[index]
+            let count = AVAudioFrameCount(data.count)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: voice.outputFormat(forBus: 0),
+                                                frameCapacity: count),
+                  let channel = buffer.floatChannelData?[0] else { return }
+            buffer.frameLength = count
+            data.withUnsafeBufferPointer { samples in
+                if let base = samples.baseAddress { channel.update(from: base, count: samples.count) }
+            }
+            voice.stop()
+            voice.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+            voice.play()
         }
     }
 
@@ -150,7 +203,7 @@ final class Soundscape: NSObject {
     func locate(_ position: SIMD3<Float>) {
         guard enabled, attached, position.x.isFinite, position.y.isFinite, position.z.isFinite else { return }
         let point = AVAudio3DPoint(x: position.x, y: position.y, z: position.z)
-        for voice in voices { voice.position = point }
+        for voice in voices + chimes { voice.position = point }
     }
 
     func stop() {
@@ -162,12 +215,15 @@ final class Soundscape: NSObject {
     }
 
     private func silence() {
+        accent?.cancel()
+        accent = nil
         changing?.cancel()
         synthesis?.cancel()
         synthesis = nil
         changing = nil
         if attached {
             voices.forEach { $0.stop(); $0.volume = 0 }
+            chimes.forEach { $0.stop() }
             engine.stop()
         }
         currentWorld = nil
@@ -175,6 +231,7 @@ final class Soundscape: NSObject {
     }
 
     func pulse(transfer: Bool) {
+        guard hapticsEnabled else { return }
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
             touchStatus = "unsupported"
             return
@@ -215,8 +272,11 @@ final class Soundscape: NSObject {
         let chords: [[Double]] = [
             [73.42, 110, 146.83, 220.18, 293.66, 440, 659.25, 880, 1318.5],
             [65.41, 130.81, 196, 246.94, 293.66, 392, 493.88, 587.33, 987.77],
-            [43.65, 65.41, 87.31, 87.54, 130.81, 174.61, 207.65, 261.63, 523.25]
+            [43.65, 65.41, 87.31, 87.54, 130.81, 174.61, 207.65, 261.63, 523.25],
+            [92.5, 138.59, 185.00, 277.18, 369.99, 554.37, 932.33, 1479.98, 2217.46],
+            [82.41, 123.47, 164.81, 246.94, 329.63, 415.30, 493.88, 739.99, 830.61]
         ]
+        guard chords.indices.contains(world) else { return [] }
         let seconds = 24
         let count = 48_000 * seconds
         var output = [Float](repeating: 0, count: count)
@@ -236,5 +296,33 @@ final class Soundscape: NSObject {
             }
         }
         return output
+    }
+
+    /// A short, damped motif tuned to each ambient chord. Rare actions
+    /// unfold a three-note arpeggio with a longer decay and a brighter attack.
+    nonisolated static func note(_ world: Int, secret: Bool, step: Int) -> [Float] {
+        let roots = [293.66, 196.0, 87.31, 554.37, 329.63]
+        let harmonics = [2.02, 1.5, 2.0, 2.71, 3.0]
+        let intervals = [1.0, 1.5, 2.0]
+        guard roots.indices.contains(world), intervals.indices.contains(step) else { return [] }
+        let count = secret ? 57_600 : 17_280
+        var result = [Float](repeating: 0, count: count)
+        let release = secret ? 6.0 : 16.0
+        for i in 0..<(secret ? 3 : 1) {
+            let start = i * 4_320
+            let frequency = roots[world] * intervals[secret ? i : step]
+            let omega = 2 * Double.pi * frequency
+            let duration = Double(count - start) / 48_000
+            for n in start..<count {
+                let t = Double(n - start) / 48_000
+                let gate = min(1, (duration - t) / 0.025)
+                let envelope = (1 - exp(-t * 420)) * exp(-release * t) * gate
+                let flutter = world == 4 ? 0.25 * sin(t * 36) : 0
+                let carrier = sin(omega * t + flutter)
+                let overtone = sin(harmonics[world] * omega * t) * exp(-12 * t)
+                result[n] += Float(0.108 * envelope * (carrier + 0.31 * overtone))
+            }
+        }
+        return result
     }
 }

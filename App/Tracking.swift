@@ -32,6 +32,12 @@ struct SensorSources {
 final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelegate {
     @Published private(set) var status = ""
     @Published private(set) var placed = false
+    private(set) var generation = 0
+    private(set) var stroke = [SIMD2<Float>]()
+    var radius = Spatial.portalRadius {
+        didSet { radius = Spatial.boundedRadius(radius) }
+    }
+    var isRearActive: Bool { active == .outward && (path == .rear || path == .rearDepth) }
     var widthMM: Float = 65
     var pan = SIMD2<Float>.zero
     var sensors = SensorSources()
@@ -47,6 +53,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
     private var reference: CMAttitude?
     private var errors: [String] = []
     private var placementHint = ""
+    private var hintUntil = 0.0
     private var fixedEye: SIMD3<Float>?
     private let face = ARFaceTrackingConfiguration.isSupported
     private let world = ARWorldTrackingConfiguration.isSupported
@@ -65,6 +72,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         """
         face=\(face) world=\(world) depth=\(depth) motion=\(motion.isDeviceMotionAvailable)
         capture=\(path) status=\(status) placed=\(placed) widthMM=\(widthMM)
+        radius=\(radius) strokeVertices=\(stroke.count) placements=\(generation)
         events=\(errors.joined(separator: ", "))
         """
     }
@@ -154,6 +162,9 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         if let portal { session?.remove(anchor: portal) }
         portal = nil
         if placed { placed = false }
+        radius = Spatial.portalRadius
+        stroke.removeAll()
+        hintUntil = 0
         placementHint = ""
         pan = .zero
     }
@@ -204,64 +215,132 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         let camera = frame.camera
         let view = camera.viewMatrix(for: .portrait)
         let p = camera.projectionMatrix(for: .portrait, viewportSize: size, zNear: 0.01, zFar: 100)
-        return Spatial.portal(view: view, projection: p, anchor: anchor)
+        return Spatial.portal(view: view, projection: p, anchor: anchor, radius: radius)
     }
 
-    func place(at point: CGPoint, size: CGSize, floorOnly: Bool) {
-        guard active == .outward, path == .rear || path == .rearDepth,
-              let session, let frame = sensors.camera(session), case .normal = frame.camera.trackingState,
-              size.width > 0, size.height > 0, point.x.isFinite, point.y.isFinite,
+    func projectedCenter(size: CGSize) -> CGPoint? {
+        guard isRearActive, valid(size), let portal, let frame = sensors.camera(session),
+              case .normal = frame.camera.trackingState else { return nil }
+        let anchor = frame.anchors.first { $0.identifier == portal.identifier } ?? portal
+        let view = frame.camera.viewMatrix(for: .portrait)
+        let projection = frame.camera.projectionMatrix(for: .portrait, viewportSize: size, zNear: 0.01, zFar: 100)
+        return Spatial.project(anchor.transform.columns.3, view: view, projection: projection, size: size)
+    }
+
+    func localPoint(at point: CGPoint, size: CGSize) -> SIMD2<Float>? {
+        guard isRearActive, let portal, let frame = sensors.camera(session),
+              case .normal = frame.camera.trackingState, valid(size) else { return nil }
+        let anchor = frame.anchors.first { $0.identifier == portal.identifier } ?? portal
+        guard let g = cameraGeometry(frame, size: size, anchor: anchor.transform) else { return nil }
+        return Spatial.onPlane(at: point, size: size, eye: g.eye, rays: g.rays)
+    }
+
+    func riftDistance(to point: SIMD2<Float>) -> Float? {
+        placed ? RiftPath.hitDistance(point, stroke: stroke) : nil
+    }
+
+    @discardableResult
+    func place(at point: CGPoint, size: CGSize, floorOnly: Bool) -> Bool {
+        place(at: point, size: size, floorOnly: floorOnly, drawing: nil)
+    }
+
+    @discardableResult
+    func drawRift(_ points: [CGPoint], size: CGSize) -> Bool {
+        guard let first = points.first, points.count >= 2, valid(size) else { return false }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in points {
+            guard p.x.isFinite, p.y.isFinite else { return false }
+            minX = min(minX, p.x)
+            maxX = max(maxX, p.x)
+            minY = min(minY, p.y)
+            maxY = max(maxY, p.y)
+        }
+        let center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
+        return place(at: center, size: size, floorOnly: false, drawing: points)
+    }
+
+    private func miss(_ message: String, frame: ARFrame) -> Bool {
+        placementHint = message
+        hintUntil = frame.timestamp + 1.8
+        report(message)
+        return false
+    }
+
+    // Stage the complete replacement before touching the current anchor. All
+    // rays of a stroke are projected onto the same plane in the same AR frame.
+    private func place(at point: CGPoint, size: CGSize, floorOnly: Bool, drawing: [CGPoint]?) -> Bool {
+        guard isRearActive, valid(size), let session, let frame = sensors.camera(session),
+              case .normal = frame.camera.trackingState,
               let pose = Spatial.inverse(frame.camera.viewMatrix(for: .portrait)),
-              let geometry = cameraGeometry(frame, size: size, anchor: matrix_identity_float4x4)
-        else { return }
-        let x = Float(2 * point.x / size.width - 1)
-        let y = Float(1 - 2 * point.y / size.height)
-        let d = (geometry.rays * SIMD4<Float>(x, y, 1, 0)).spatialXYZ
-        guard Spatial.finite(d), simd_length(d) > 0 else { return }
+              let g = cameraGeometry(frame, size: size, anchor: matrix_identity_float4x4),
+              let d = Spatial.direction(at: point, size: size, rays: g.rays) else { return false }
         let query = ARRaycastQuery(origin: pose.columns.3.spatialXYZ, direction: simd_normalize(d),
                                     allowing: .existingPlaneGeometry, alignment: floorOnly ? .horizontal : .any)
         guard let hit = session.raycast(query).first,
               let basis = Spatial.basis(point: hit.worldTransform.columns.3.spatialXYZ,
                                         normal: hit.worldTransform.columns.1.spatialXYZ, camera: pose),
               !floorOnly || (basis.columns.2.y > 0.9 && basis.columns.3.y < pose.columns.3.y - 0.25)
-        else {
-            placementHint = floorOnly ? "请扫描地面" : "请靠近墙面或地面"
-            report(placementHint)
-            return
+        else { return miss(floorOnly ? "请扫描地面" : "请靠近墙面或地面", frame: frame) }
+        var path = stroke
+        if let drawing {
+            guard let local = cameraGeometry(frame, size: size, anchor: basis) else { return false }
+            let projected = drawing.compactMap {
+                Spatial.onPlane(at: $0, size: size, eye: local.eye, rays: local.rays)
+            }
+            guard projected.count == drawing.count, let simplified = RiftPath.simplify(projected)
+            else { return miss("请在同一平面上划出裂隙", frame: frame) }
+            path = simplified
         }
-        reset()
         let anchor = ARAnchor(transform: basis)
         session.add(anchor: anchor)
+        if let portal { session.remove(anchor: portal) }
         portal = anchor
+        stroke = path
+        generation += 1
+        placementHint = ""
+        hintUntil = 0
         placed = true
+        return true
     }
 
-    private func outward(_ frame: ARFrame, size: CGSize) -> SpatialSample? {
-        guard case .normal = frame.camera.trackingState else {
-            report("追踪受限 · 请缓慢移动")
-            return nil
-        }
-        let anchor = frame.anchors.first { $0.identifier == portal?.identifier } ?? portal
-        guard let geometry = cameraGeometry(frame, size: size, anchor: anchor?.transform ?? matrix_identity_float4x4)
-        else { report("等待定位"); return nil }
+    private func outward(_ frame: ARFrame, size: CGSize) -> SpatialSample {
         let t = frame.displayTransform(for: .portrait, viewportSize: size).inverted()
         let uv = simd_float4x4(columns: (
             SIMD4(Float(t.a), Float(t.b), 0, 0), SIMD4(Float(t.c), Float(t.d), 0, 0),
             SIMD4(0, 0, 1, 0), SIMD4(Float(t.tx), Float(t.ty), 0, 1)
         ))
-        report(placed ? "" : (placementHint.isEmpty ? "扫描平面 · 轻点放置" : placementHint))
+        // Never switch from a live rear frame to an inward projection on
+        // transient tracking loss. The shader's scanning mode ignores the rays.
+        let cameraOnly = SpatialSample(rays: matrix_identity_float4x4, uvTransform: uv, eye: Spatial.center,
+                                       frame: frame, metersPerUnit: radius, placed: false)
+        guard case .normal = frame.camera.trackingState else {
+            report("追踪受限 · 请缓慢移动")
+            return cameraOnly
+        }
+        let hint = frame.timestamp < hintUntil ? placementHint : ""
+        guard let portal else {
+            report(hint.isEmpty ? "扫描平面 · 轻点放置" : hint)
+            return cameraOnly
+        }
+        let anchor = frame.anchors.first { $0.identifier == portal.identifier } ?? portal
+        guard let geometry = cameraGeometry(frame, size: size, anchor: anchor.transform)
+        else { report("等待定位"); return cameraOnly }
+        report(hint)
         return SpatialSample(rays: geometry.rays, uvTransform: uv, eye: geometry.eye, frame: frame,
-                             metersPerUnit: Spatial.portalRadius, placed: placed)
+                             metersPerUnit: radius, placed: true)
+    }
+
+    private func valid(_ size: CGSize) -> Bool {
+        size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0
     }
 
     func sample(size: CGSize, time: Double) -> SpatialSample {
-        let validSize = size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0
+        let validSize = valid(size)
         let aspect = validSize ? Float(size.height / size.width) : 2
         let scale = Spatial.halfWidth(widthMM)
         var observation: SIMD3<Float>?
         let frame = sensors.camera(session)
-        if validSize, let frame, path == .rear || path == .rearDepth,
-           let result = outward(frame, size: size) { return result }
+        if validSize, isRearActive, let frame { return outward(frame, size: size) }
         if validSize, active == .inward {
             if let eyes = sensors.eye(frame, time) {
                 observation = Spatial.observer(eyes, scale: scale, aspect: aspect)

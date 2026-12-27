@@ -17,7 +17,7 @@ let package = Package(name: "BEYOND", dependencies: [
 SWIFT
 cp "$root"/Tests/*.swift Tests/BEYONDTests/
 cp "$root"/App/Spatial.swift Sources/BEYOND/
-sed -n '/^struct ViewState/,/^}/p' "$root/App/Renderer.swift" > Sources/BEYOND/State.swift
+cp "$root"/App/WorldState.swift Sources/BEYOND/State.swift
 {
   echo 'import Foundation'
   echo '@MainActor final class Soundscape {'

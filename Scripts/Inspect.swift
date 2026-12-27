@@ -19,13 +19,21 @@ func sample(_ path: String) -> [Double] {
     let mean = rgb.reduce(0,+) / Double(rgb.count)
     let sd = sqrt(rgb.map { ($0-mean)*($0-mean) }.reduce(0,+) / Double(rgb.count))
     print(path, image.width, image.height, "mean", mean, "SD", sd)
-    precondition(sd > 4 && mean > 2 && mean < 250, "Black or flat scene")
+    if sd <= 4 || mean <= 2 || mean >= 250 {
+        print("Black, white or flat capture")
+        exit(2)
+    }
     return rgb
 }
 
 func distance(_ a: [Double], _ b: [Double]) -> Double {
     zip(a,b).map { abs($0 - $1) }.reduce(0,+) / Double(a.count)
 }
+if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--ready" {
+    _ = sample(CommandLine.arguments[2])
+    exit(0)
+}
+precondition(CommandLine.arguments.count >= 3, "Need at least two distinct scenes")
 var seen = [[Double]]()
 for path in CommandLine.arguments.dropFirst() {
     let frame = sample(path + ".png")
