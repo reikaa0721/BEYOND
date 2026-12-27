@@ -1,64 +1,44 @@
-name: Verify build 6
+name: Large iPhone UI verification
 on:
   push:
-    branches: [verification/build-6]
+    branches: [verification/build-7]
 permissions:
   contents: read
 jobs:
-  run:
+  tests:
     if: github.event.repository.private == false
-    timeout-minutes: 45
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
+    timeout-minutes: 55
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 8e0ea84d442b91b9281b94bf227c28488ede350e
-      - name: Probe
+          ref: 40674f160a9c482f97b0c49d87ec0fc02764bd69
+          persist-credentials: false
+      - name: Confirm release source
         run: |
-          git rev-parse HEAD
+          git rev-parse HEAD | tee source.txt
+          test "$(cat source.txt)" = "40674f160a9c482f97b0c49d87ec0fc02764bd69"
           bash Scripts/setup.sh
-      - name: Compile
+      - name: Build for the iPhone 17 Pro Max
         run: |
-          id=$(head -1 evidence/targets)
           set -o pipefail
-          xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=6 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$id" build-for-testing | tee evidence/build.log
-      - name: Boot
+          xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=7 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$(tail -1 evidence/targets)" build-for-testing | tee evidence/build.log
+      - name: Run the complete suite with Xcode-managed launch
         run: |
-          id=$(head -1 evidence/targets)
-          xcrun simctl boot "$id" || true
-          sleep 30
-      - name: Install and capture both devices
+          set -o pipefail
+          xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=7 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$(tail -1 evidence/targets)" -resultBundlePath Results.xcresult -parallel-testing-enabled NO test-without-building | tee evidence/test.log
+      - name: Collect XCTest screenshots
+        if: always()
         run: |
-          set -eo pipefail
-          for id in $(cat evidence/targets); do
-            xcrun simctl boot "$id" || true
-            sleep 25
-            xcrun simctl install "$id" build/Build/Products/Release-iphonesimulator/BEYOND.app
-            for w in 0 1 2; do
-              xcrun simctl launch --terminate-running-process "$id" studio.beyond.window -entered YES -fixture -silent "-world$w"
-              sleep 15
-              xcrun simctl io "$id" screenshot "evidence/$id-$w.png"
-            done
-            xcrun simctl terminate "$id" studio.beyond.window
-            xcrun simctl shutdown "$id"
-          done
+          cp source.txt evidence
+          xcrun xcresulttool get test-results summary --path Results.xcresult > evidence/summary.json
+          xcrun xcresulttool export attachments --path Results.xcresult --output-path captures
+          cp captures/*.png captures/manifest.json evidence/
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: Captures
+          name: Build-7-Large-iPhone-Record
           path: evidence/
-      - name: Test
-        run: |
-          mkdir -p records
-          set -o pipefail
-          for id in $(cat evidence/targets); do
-            xcodebuild -scheme BEYOND -configuration Release -derivedDataPath build CURRENT_PROJECT_VERSION=6 ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES -destination "id=$id" -parallel-testing-enabled NO -resultBundlePath "records/$id.xcresult" test-without-building | tee "records/$id.log"
-          done
-        shell: bash
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: Reports
-          path: records
+          retention-days: 14
