@@ -20,14 +20,11 @@ jobs:
         with:
           ref: 40674f160a9c482f97b0c49d87ec0fc02764bd69
           persist-credentials: false
-      - name: Verify the large-device record
+      - name: Preserve startup frames and repeatability logs
         run: |
           set -euo pipefail
-          gh run download 52053080923 -n Build-7-Large-iPhone-Record -D large
-          test "$(cat large/source.txt)" = "$SOURCE"
-          grep 'CURRENT_PROJECT_VERSION = 7' large/build.log
-          jq -e '.passedTests == 12 and .failedTests == 0 and .skippedTests == 0 and .result == "Passed" and .devicesAndConfigurations[0].device.deviceName == "iPhone 17 Pro Max"' large/summary.json
-          cp large/summary.json iPhone-17-Pro-Max.json
-          zip -q -j Test-iPhone-17-Pro-Max.zip large/*
-      - name: Append the simulator results without changing the binary
-        run: gh release upload v1.0.0-b7 Test-iPhone-17-Pro-Max.zip iPhone-17-Pro-Max.json
+          gh run download 52055018697 -n Large-cold-starts-7 -D evidence
+          test "$(cat evidence/source.txt)" = "$SOURCE"
+          test "$(grep -c 'Fixed scene MAE 0.0' evidence/contrast.txt)" = 3
+          zip -q -j Cold-starts-iPhone-17-Pro-Max.zip evidence/*
+          gh release upload v1.0.0-b7 Cold-starts-iPhone-17-Pro-Max.zip
