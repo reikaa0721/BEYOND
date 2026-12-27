@@ -20,26 +20,14 @@ jobs:
         with:
           ref: 40674f160a9c482f97b0c49d87ec0fc02764bd69
           persist-credentials: false
-      - name: Collect original binaries and simulator captures
+      - name: Verify the large-device record
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          test "$(gh api repos/$GH_REPO/actions/runs/$BUILD --jq .head_sha)" = "$SOURCE"
-          test "$(gh api repos/$GH_REPO/releases/498571230 --jq .target_commitish)" = "$SOURCE"
-          gh run download "$BUILD" -n BEYOND-iPhone-7 -D phone
-          gh run download "$BUILD" -n Evidence-1-"$SOURCE" -D sim
-          cd phone
-          echo '6ffcc2ddb83e0ada98fef8edcfaf8b4b51ede04c8d108787103c6fbe4b97f794  BEYOND.ipa' | sha256sum -c -
-          python3 ../Scripts/inspect_ipa.py
-          cd ..
-          result=$(dirname "$(find sim -name summary.json | head -1)")
-          jq -e '.passedTests == 12 and .failedTests == 0 and .skippedTests == 0 and .result == "Passed"' "$result/summary.json"
-          grep 'First Metal frame completed' "$result/runtime.log"
-          cp "$result"/world0.png Infinity.png
-          cp "$result"/world1.png Cosmos.png
-          cp "$result"/world2.png Abyss.png
-          cp "$result"/summary.json iPhone-16e.json
-          zip -q -j Test-iPhone-16e.zip "$result"/{summary.json,resources.log,contrast.txt,launch.log,test.log,world*.png} "$result"/attachments/*.png
-      - name: Upload to existing prerelease draft
-        run: |
-          gh release upload v1.0.0-b7 phone/{BEYOND.ipa,SHA256SUMS,audit.txt,independent.json,BEYOND.dSYM.zip} Infinity.png Cosmos.png Abyss.png Test-iPhone-16e.zip iPhone-16e.json
+          gh run download 52053080923 -n Build-7-Large-iPhone-Record -D large
+          test "$(cat large/source.txt)" = "$SOURCE"
+          grep 'CURRENT_PROJECT_VERSION = 7' large/build.log
+          jq -e '.passedTests == 12 and .failedTests == 0 and .skippedTests == 0 and .result == "Passed" and .devicesAndConfigurations[0].device.deviceName == "iPhone 17 Pro Max"' large/summary.json
+          cp large/summary.json iPhone-17-Pro-Max.json
+          zip -q -j Test-iPhone-17-Pro-Max.zip large/*
+      - name: Append the simulator results without changing the binary
+        run: gh release upload v1.0.0-b7 Test-iPhone-17-Pro-Max.zip iPhone-17-Pro-Max.json
