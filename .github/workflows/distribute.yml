@@ -1,0 +1,45 @@
+name: Stage iPhone build 8 without simulator acceptance
+on:
+  push:
+    branches: [delivery/build-8]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  assets:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: aa6e1b1b5bb28b3df6f9f2d32bc3a2f3a39f9bf2
+      BUILD: '52135790752'
+      TAG: v1.1.0-b8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: aa6e1b1b5bb28b3df6f9f2d32bc3a2f3a39f9bf2
+          persist-credentials: false
+      - name: Confirm build, draft and release bytes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(gh api repos/$GH_REPO/actions/runs/$BUILD --jq .head_sha)" = "$SOURCE"
+          test "$(gh api repos/$GH_REPO/releases/501135038 --jq .target_commitish)" = "$SOURCE"
+          test "$(gh api repos/$GH_REPO/releases/501135038 --jq .draft)" = true
+          gh run download "$BUILD" -n BEYOND-iPhone-8 -D phone
+          cd phone
+          sha256sum -c SHA256SUMS
+          echo '46e3005b7a61d94829ecde2f2cd0bedfc3a8703339fa705949f6b5ec38f69927  BEYOND.ipa' | sha256sum -c -
+          python3 ../Scripts/inspect_ipa.py | diff independent.json -
+          jq -e --arg source "$SOURCE" '.commit==$source and .checks=="PASS" and .version=="1.1.0" and .build=="8"' independent.json
+      - name: Include matching Linux-only verification logs
+        run: |
+          set -euo pipefail
+          gh run download 52334807860 -n Linux-studies-8 -D linux
+          test "$(cat linux/source.txt)" = "$SOURCE"
+          grep 'Executed 17 tests, with 0 failures' linux/swift.log
+          grep 'Three distinct lenses and displaced centers OK' linux/glsl.log
+          zip -qr Linux-studies-8.zip linux/
+          gh release upload "$TAG" phone/{BEYOND.ipa,SHA256SUMS,audit.txt,independent.json,BEYOND.dSYM.zip} Linux-studies-8.zip
