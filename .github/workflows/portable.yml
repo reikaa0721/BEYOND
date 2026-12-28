@@ -1,0 +1,49 @@
+name: BEYOND 1.1 algorithm and software graphics verification
+on:
+  push:
+    branches: [verification/portable-11]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  portable:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 8
+            source: aa6e1b1b5bb28b3df6f9f2d32bc3a2f3a39f9bf2
+          - build: 9
+            source: f81b44b0ef1f2b7608d97b79567d9e13fe588aa9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - name: Record source and run portable Swift tests
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/source.txt
+          test "$(cat evidence/source.txt)" = "${{ matrix.source }}"
+          swift --version | tee evidence/swift.txt
+          bash Scripts/portable.sh 2>&1 | tee evidence/swift.log
+      - name: Test EGL shader translation on Linux (no iOS)
+        run: |
+          set -eo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install libegl1 libgl1-mesa-dri libegl-mesa0
+          python3 -m venv "$RUNNER_TEMP/env"
+          source "$RUNNER_TEMP/env/bin/activate"
+          python -m pip install moderngl==5.13.0 Pillow==13.0.0 numpy==2.3.5
+          python -m pip freeze > evidence/python.txt
+          LIBGL_ALWAYS_SOFTWARE=true python Scripts/study.py | tee evidence/glsl.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Linux-studies-${{ matrix.build }}
+          path: evidence/
+          retention-days: 30
