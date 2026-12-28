@@ -49,6 +49,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
     private var filter = EyeFilter()
     private var calibration = SIMD2<Float>.zero
     private var lastEye: SIMD3<Float>?
+    private(set) var touchEye = Spatial.center
     private let motion = CMMotionManager()
     private var reference: CMAttitude?
     private var errors: [String] = []
@@ -154,6 +155,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         reference = nil
         fixedEye = nil
         lastEye = nil
+        touchEye = Spatial.center
         filter = EyeFilter()
         reset()
     }
@@ -232,6 +234,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
               case .normal = frame.camera.trackingState, valid(size) else { return nil }
         let anchor = frame.anchors.first { $0.identifier == portal.identifier } ?? portal
         guard let g = cameraGeometry(frame, size: size, anchor: anchor.transform) else { return nil }
+        touchEye = g.eye
         return Spatial.onPlane(at: point, size: size, eye: g.eye, rays: g.rays)
     }
 
@@ -351,6 +354,7 @@ final class Tracker: NSObject, ObservableObject, @preconcurrency ARSessionDelega
         observation = observation.map { $0 - SIMD3(calibration.x, calibration.y, 0) }
         var eye = fixedEye ?? filter.update(observation, at: time, fallback: tilt())
         if pan.x.isFinite, pan.y.isFinite { eye += SIMD3(pan.x, pan.y, 0) }
+        touchEye = eye
         return SpatialSample(rays: Spatial.window(eye: eye, aspect: aspect),
                              uvTransform: matrix_identity_float4x4, eye: eye, frame: nil,
                              metersPerUnit: scale, placed: false)

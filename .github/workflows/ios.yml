@@ -10,7 +10,7 @@ env:
 jobs:
   simulator:
     if: github.event.repository.private == false
-    runs-on: macos-26-intel
+    runs-on: ${{ matrix.phone == 1 && 'macos-26-intel' || 'macos-15-intel' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -62,7 +62,7 @@ jobs:
           retention-days: 7
   iphone:
     if: github.event.repository.private == false
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6

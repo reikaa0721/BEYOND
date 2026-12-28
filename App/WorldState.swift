@@ -50,7 +50,9 @@ struct ViewState: Equatable {
 }
 
 struct Seed: Equatable, Codable {
+    // Aperture coordinates for stroke spacing and fixed 3D coordinates for rendering.
     let point: SIMD2<Float>
+    let center: SIMD2<Float>
     let time: Float
     let hue: Float
 }
@@ -70,9 +72,9 @@ struct PlayState: Equatable, Codable {
         func point(_ xy: SIMD2<Float>, _ range: Float) -> Bool {
             abs(xy.x) <= range && abs(xy.y) <= range
         }
-        return point(turn,12) && point(target,4) && (0.65...1.6).contains(zoom)
+        return point(turn,315) && point(target,26) && (0.65...1.6).contains(zoom)
             && seeds.count <= 12 && (0...2).contains(taps) && lastTouch.isFinite && burst.isFinite
-            && seeds.allSatisfy { point($0.point,4) && $0.time.isFinite && (0...1).contains($0.hue) }
+            && seeds.allSatisfy { point($0.point,26) && point($0.center,300) && $0.time.isFinite && (0...1).contains($0.hue) }
     }
     mutating func center() { turn = .zero; zoom = 1 }
     mutating func magnify(_ factor: Float) {
@@ -83,15 +85,22 @@ struct PlayState: Equatable, Codable {
     enum Input { case tap, hold, drag }
     @discardableResult
     mutating func apply(_ input: Input, in world: WorldID, at xy: SIMD2<Float>,
-                        delta: SIMD2<Float> = .zero, time: Float) -> Bool {
+                        delta: SIMD2<Float> = .zero, time: Float,
+                        eye: SIMD3<Float> = SIMD3(0,0,9)) -> Bool {
         guard time.isFinite, xy.x.isFinite, xy.y.isFinite, delta.x.isFinite, delta.y.isFinite else { return false }
-        let p = SIMD2<Float>(min(4,max(-4,xy.x)),min(4,max(-4,xy.y)))
+        guard abs(delta.x) <= 64, abs(delta.y) <= 64, eye.x.isFinite, eye.y.isFinite,
+              eye.z.isFinite, eye.z > 0.0001 else { return false }
+        let p = SIMD2<Float>(min(26,max(-26,xy.x)),min(26,max(-26,xy.y)))
         let previous = turn
+        var unwrappedX = previous.x
         target = p
         if input == .hold { expanded.toggle() }
         if input == .drag {
             let d = turn + 3 * delta
-            turn = SIMD2(min(12,max(-12,d.x)),min(12,max(-12,d.y)))
+            unwrappedX = d.x
+            // The shader uses hundredths of a turn for secondary orbits.
+            let cycle = 200 * Float.pi
+            turn = SIMD2(d.x.remainder(dividingBy: cycle), d.y.remainder(dividingBy: cycle))
         }
         if input == .tap {
             taps = time - lastTouch < 2 ? (taps + 1) % 3 : 1
@@ -103,8 +112,13 @@ struct PlayState: Equatable, Codable {
                 if d.x*d.x + d.y*d.y < 0.037 { return false }
             }
             let hue = ((seeds.last?.hue ?? 0) + 0.618034).truncatingRemainder(dividingBy: 1)
+            // Match the shader: zoom affects the ray origin at the aperture,
+            // while its slope still uses the unscaled point and current eye.
+            let depth = 1.05 + 1.46 * hue
+            let center = p + (p * zoom - SIMD2(eye.x,eye.y)) * (depth / eye.z)
+            guard abs(center.x) <= 300, abs(center.y) <= 300 else { return false }
             if seeds.count >= 12 { seeds.removeFirst() }
-            seeds.append(Seed(point: p, time: time, hue: hue))
+            seeds.append(Seed(point: p, center: center, time: time, hue: hue))
         }
         let trigger: Bool
         switch world {
@@ -114,7 +128,7 @@ struct PlayState: Equatable, Codable {
         case .prism:
             let period = Float.pi * 2
             let near = abs(abs(turn.x.remainder(dividingBy: period)) - Float.pi) < 0.16
-            let crossed = floor((previous.x + Float.pi) / period) != floor((turn.x + Float.pi) / period)
+            let crossed = floor((previous.x + Float.pi) / period) != floor((unwrappedX + Float.pi) / period)
             trigger = input == .drag && (near || crossed)
         case .bloom: trigger = seeds.count >= 8 && (input == .hold || seeds.count == 8)
         }

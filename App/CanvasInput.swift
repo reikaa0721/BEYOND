@@ -47,7 +47,7 @@ final class CanvasInput: NSObject {
         }
         let zoom = engine.content[id].zoom
         let time = engine.content.elapsed
-        let event = engine.content[id].apply(input, in:id, at:point/zoom, delta:delta/zoom, time:time)
+        let event = engine.content[id].apply(input, in:id, at:point/zoom, delta:delta/zoom, time:time, eye:tracker.touchEye)
         if event || input != .drag {
             if engine.fixed { engine.content.elapsed += 1.1 }
             engine.objectWillChange.send()

@@ -269,7 +269,7 @@ final class Engine: NSObject, ObservableObject, MTKViewDelegate {
         fades[k] += (to - fades[k]) * (fixed ? 1 : Float(1 - exp(-min(dt,0.1)*6)))
         var marks = Array(repeating: SIMD4<Float>.zero, count:36)
         for (i,seed) in play.seeds.prefix(12).enumerated() {
-            marks[i] = SIMD4(seed.point.x,seed.point.y,max(0,t-seed.time),seed.hue)
+            marks[i] = SIMD4(seed.center.x,seed.center.y,max(0,t-seed.time),seed.hue)
         }
         for (i,point) in tracker.stroke.prefix(24).enumerated() {
             marks[i+12] = SIMD4(point.x,point.y,0,0)

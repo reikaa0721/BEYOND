@@ -546,14 +546,14 @@ float3 bloom(float3 o, float3 v, float t, float q, float4 act, float4 drag,
             age = seed.z;
             depth = 1.05+1.46*hue;
             radius = (.22+.23*hue)*(.09+.91*smoothstep(0.0,1.23,age));
-            at = seed.xy*(1.0+depth/9.0);
+            at = seed.xy;
         }
         float phase = k*2.39996 + t*(.27+.09*hue);
         float reach = length(act.xy-at);
         float bloomWave = exp(-abs(reach-act.z*1.6)*3.0);
         float spread = act.w+.31*nova+.47*bloomWave;
         radius *= 1.0+spread*.23;
-        at += float2(.095*sin(phase+.32*drag.x),.06*cos(phase+.16*drag.y));
+        at += smoothstep(.1,1.6,age)*float2(.095*sin(phase+.32*drag.x),.06*cos(phase+.16*drag.y));
         float3 tint = mix(mint,lilac,hue*hue);
         if (i==0) tint = mix(float3(.27,.84,1),float3(1,.056,.47),.53+.27*sin(t*.27));
         tint = mix(tint,gold,nova*.41);
@@ -690,8 +690,9 @@ fragment float4 fragmentMain(Raster in [[stage_in]], constant Universe& u [[buff
                 float crackle = grain(p*12.0+.29*time)-.5;
                 d = sqrt(nearest)-width*(1.0+.29*crackle);
             } else {
-                p.x += .11*sin(4.0*p.y+time)+.18*(grain(float2(14*p.y,time))-.5);
-                d = abs(p.x)-max(.03,u.extra.z)*(1.0-p.y*p.y);
+                float width = max(.03,u.extra.z)*(1.0-p.y*p.y);
+                float shimmer = .1*sin(4.0*p.y+time)+.1*(grain(float2(14*p.y,time))-.5);
+                d = abs(p.x+max(0.0,width)*shimmer)-width;
             }
         } else if (effect==2) {
             d += .04*grain(9.0*p+time);
