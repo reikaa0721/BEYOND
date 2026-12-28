@@ -1,0 +1,73 @@
+name: Verify build 9 on Apple Silicon
+on:
+  push:
+    branches: [verification/build-9]
+permissions:
+  contents: read
+env:
+  SOURCE: f81b44b0ef1f2b7608d97b79567d9e13fe588aa9
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+jobs:
+  release:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Check exact app revision and generate
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          bash Scripts/setup.sh
+          git rev-parse HEAD > evidence/source.txt
+      - name: Build and audit Release 9
+        run: |
+          export GITHUB_RUN_NUMBER=9 GITHUB_SHA="$SOURCE"
+          bash Scripts/device.sh
+          bash Scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BEYOND-iPhone-9
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Compile and run on the smaller simulator
+        run: |
+          export GITHUB_RUN_NUMBER=9 GITHUB_SHA="$SOURCE"
+          bash Scripts/compile.sh
+          bash Scripts/test.sh ui
+      - name: Collect first simulator evidence
+        if: always()
+        run: bash Scripts/test.sh export
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Evidence-1-${{ env.SOURCE }}
+          path: evidence/
+      - name: Run the second simulator
+        if: success()
+        run: |
+          mv Results.xcresult Small.xcresult
+          mv captures small-captures
+          mv evidence/attachments small-attachments
+          mv evidence/summary.json small-summary.json
+          export GITHUB_RUN_NUMBER=9
+          bash Scripts/test.sh ui "$(tail -1 evidence/targets)"
+          bash Scripts/test.sh export "$(tail -1 evidence/targets)"
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('Small.xcresult/Info.plist') != ''
+        with:
+          name: Evidence-2-${{ env.SOURCE }}
+          path: evidence/
+      - name: Three cold launches and fixed-camera measurements
+        if: always() && hashFiles('build/Build/Products/Release-iphonesimulator/BEYOND.app/default.metallib') != ''
+        run: |
+          xcrun simctl shutdown all || true
+          bash Scripts/test.sh cold
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('evidence/launch.log') != ''
+        with:
+          name: Cold-starts-${{ env.SOURCE }}
+          path: evidence/
