@@ -1,0 +1,41 @@
+name: Build Release 9 on standard Intel
+on:
+  push:
+    branches: [verification/phone-9]
+permissions:
+  contents: read
+env:
+  SOURCE: f81b44b0ef1f2b7608d97b79567d9e13fe588aa9
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+jobs:
+  iphone:
+    if: github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify exact revision and generate
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          bash Scripts/setup.sh
+          git rev-parse HEAD > evidence/source.txt
+      - name: Build and audit Release 9
+        run: |
+          export GITHUB_RUN_NUMBER=9 GITHUB_SHA="$SOURCE"
+          bash Scripts/device.sh
+          bash Scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BEYOND-iPhone-9
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Environment-9
+          path: evidence/
+          retention-days: 14
