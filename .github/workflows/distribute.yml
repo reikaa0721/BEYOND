@@ -1,0 +1,72 @@
+name: Distribute verified build 9
+on:
+  push:
+    branches: [delivery/build-9]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  assets:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: f81b44b0ef1f2b7608d97b79567d9e13fe588aa9
+      BUILD: '52330919285'
+      TAG: v1.1.0-b9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: f81b44b0ef1f2b7608d97b79567d9e13fe588aa9
+          persist-credentials: false
+      - name: Confirm build, draft and release bytes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(gh api repos/$GH_REPO/actions/runs/$BUILD --jq .head_sha)" = "$SOURCE"
+          test "$(gh api repos/$GH_REPO/releases/504917424 --jq .target_commitish)" = "$SOURCE"
+          test "$(gh api repos/$GH_REPO/releases/504917424 --jq .draft)" = true
+          gh run download 52903584266 -n BEYOND-iPhone-9 -D phone
+          cd phone
+          sha256sum -c SHA256SUMS
+          echo '563248d0e3f4214db0cf4f4ef182b5b641437b44713cca4cf65832460a8b0e96  BEYOND.ipa' | sha256sum -c -
+          python3 ../Scripts/inspect_ipa.py | diff independent.json -
+          jq -e --arg source "$SOURCE" '.commit==$source and .checks=="PASS" and .version=="1.1.0" and .build=="9"' independent.json
+      - name: Collect simulator tests, captures and repeated launch evidence
+        run: |
+          set -euo pipefail
+          gh run download "$BUILD" -n Evidence-2-"$SOURCE" -D large
+          gh run download 52330919285 -n Cold-starts-"$SOURCE" -D cold
+          for d in large cold; do
+            test "$(cat "$d/source.txt")" = "$SOURCE"
+          done
+          for d in large; do
+            jq -e '.result=="Passed" and .passedTests==21 and .skippedTests==0 and .failedTests==0' "$d/summary.json"
+            jq -r '.[] | .attachments[] | [.exportedFileName, .suggestedHumanReadableName] | @tsv' "$d/attachments/manifest.json" |
+              while IFS=$'\t' read -r exported name; do
+                stem=${name%%_*}
+                case "$stem" in
+                  Welcome|PRISM|BLOOM|Prism-open|Bloom-garden|World-picker|COSMOS|ABYSS|INFINITY|Diagnostics|Outward-preview|-fallback|-denied)
+                    cp "$d/attachments/$(basename "$exported")" "$d/$stem.png" ;;
+                esac
+              done
+            test -s "$d/Prism-open.png" && test -s "$d/Bloom-garden.png"
+          done
+          test "$(grep -c 'Fixed scene MAE' cold/contrast.txt)" = 3
+          cp large/PRISM.png PRISM.png
+          cp large/BLOOM.png BLOOM.png
+          cp large/Prism-open.png Prism-open.png
+          cp large/Bloom-garden.png Bloom-garden.png
+          cp large/summary.json iPhone-17-Pro-Max.json
+          zip -q -j Test-iPhone-17-Pro-Max.zip large/{*.json,*.log,*.txt,*.png} large/attachments/manifest.json
+          zip -q -j Cold-starts.zip cold/{source.txt,environment.txt,launch.log,contrast.txt,resources.log,renderer.log,*.png}
+          cp large/World-picker.png Worlds.png
+          gh run download 52334807860 -n Linux-studies-9 -D linux
+          test "$(cat linux/source.txt)" = "$SOURCE"
+          grep 'Executed 19 tests, with 0 failures' linux/swift.log
+          zip -qr Linux-studies-9.zip linux/
+      - name: Attach verified artifacts to the draft
+        run: |
+          gh release upload "$TAG" phone/{BEYOND.ipa,SHA256SUMS,audit.txt,independent.json,BEYOND.dSYM.zip} PRISM.png BLOOM.png Prism-open.png Bloom-garden.png Test-iPhone-*.zip iPhone-*.json Cold-starts.zip Worlds.png Linux-studies-9.zip
