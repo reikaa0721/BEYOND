@@ -1,0 +1,42 @@
+name: Check iPhone 16e on Release 9
+on:
+  push:
+    branches: [verification/16e-9]
+permissions:
+  contents: read
+env:
+  SOURCE: f81b44b0ef1f2b7608d97b79567d9e13fe588aa9
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+jobs:
+  simulator:
+    if: github.event.repository.private == false
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify exact revision and select iPhone 16e
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          bash Scripts/setup.sh
+          jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][] | select(.name=="iPhone 16e") | .udid' evidence/devices.json | tee evidence/model
+          test "$(wc -l < evidence/model)" -eq 1
+      - name: Compile Release 9
+        run: |
+          export GITHUB_RUN_NUMBER=9 GITHUB_SHA="$SOURCE"
+          bash Scripts/compile.sh "$(cat evidence/model)"
+      - name: Run unmodified Release 9 test suite
+        run: |
+          export GITHUB_RUN_NUMBER=9
+          bash Scripts/test.sh ui "$(cat evidence/model)"
+      - name: Collect logs and screenshots
+        if: always()
+        run: bash Scripts/test.sh export "$(cat evidence/model)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Evidence-16e-${{ env.SOURCE }}
+          path: evidence/
+          retention-days: 14
